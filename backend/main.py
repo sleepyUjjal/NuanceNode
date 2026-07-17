@@ -27,14 +27,14 @@ try:
     from .database import engine, get_db
     from .middleware import register_all_middleware
     from .middleware.rate_limiter import limiter
-    from .services import docs_service, link_service, llm_service, pdf_service, share_service, stats_service, storage_service, user_service, email_service
+    from .services import docs_service, link_service, llm_service, pdf_service, share_service, stats_service, storage_service, user_service, email_service, health_service
     from .services.user_service import ALGORITHM, SECRET_KEY
 except ImportError:
     import models, schemas
     from database import engine, get_db
     from middleware import register_all_middleware
     from middleware.rate_limiter import limiter
-    from services import docs_service, link_service, llm_service, pdf_service, share_service, stats_service, storage_service, user_service, email_service
+    from services import docs_service, link_service, llm_service, pdf_service, share_service, stats_service, storage_service, user_service, email_service, health_service
     from services.user_service import ALGORITHM, SECRET_KEY
 
 logger = logging.getLogger(__name__)
@@ -112,8 +112,8 @@ def health_check():
 def db_health_check(db: Session = Depends(get_db)):
     """Database health endpoint to keep Supabase alive."""
     try:
-        db.execute(text("SELECT 1"))
-        return {"status": "ok", "message": "Database is connected and responsive"}
+        results = health_service.complex_db_health_check(db)
+        return {"status": "ok", "message": "Database is connected and responsive", "hash_results": results}
     except Exception as e:
         logger.exception("Database health check failed")
         raise HTTPException(status_code=503, detail="Database is unreachable")

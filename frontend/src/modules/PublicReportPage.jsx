@@ -301,6 +301,52 @@ export default function PublicReportPage() {
               >
                 "{claim}"
               </div>
+              {data?.verdict_rationale && (
+                <div style={{ marginBottom: 16 }}>
+                  <div
+                    style={{
+                      fontFamily: "var(--mono)",
+                      fontSize: 11,
+                      color: "var(--text-faint)",
+                      letterSpacing: "0.12em",
+                      textTransform: "uppercase",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Verdict rationale
+                  </div>
+                  <div
+                    style={{
+                      fontFamily: "var(--body)",
+                      fontSize: 14,
+                      color: "var(--text)",
+                      lineHeight: 1.7,
+                    }}
+                  >
+                    {data.verdict_rationale}
+                  </div>
+                  {Array.isArray(data?.verdict_considerations) && data.verdict_considerations.length > 0 && (
+                    <div style={{ marginTop: 10, display: "grid", gap: 6 }}>
+                      {data.verdict_considerations.filter(Boolean).map((item, index) => (
+                        <div
+                          key={`consideration-${index}`}
+                          style={{
+                            display: "flex",
+                            gap: 10,
+                            fontFamily: "var(--body)",
+                            fontSize: 13,
+                            color: "var(--text-dim)",
+                            lineHeight: 1.6,
+                          }}
+                        >
+                          <span style={{ color: "var(--gold)", flexShrink: 0 }}>▹</span>
+                          <span>{item}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <ConfidenceMeter score={data?.confidence_score || 0} />
 
               {/* Timestamp */}

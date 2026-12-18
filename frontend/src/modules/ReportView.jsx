@@ -12,6 +12,10 @@ export default function ReportView({ report, token }) {
   const [shareState, setShareState] = useState("idle"); // idle | copied | error
   const vColor = verdictColor(data?.verdict);
   const diagnostics = Array.isArray(data?.meta?.diagnostics) ? data.meta.diagnostics.filter(Boolean) : [];
+  const rationale = (data?.verdict_rationale || "").trim();
+  const considerations = Array.isArray(data?.verdict_considerations)
+    ? data.verdict_considerations.filter(Boolean)
+    : [];
 
   const handleDownload = useCallback(async () => {
     setDownloadError("");
@@ -70,6 +74,38 @@ export default function ReportView({ report, token }) {
         <div style={{ fontFamily: "var(--body)", fontSize: 14, color: "var(--text-dim)", fontStyle: "italic", marginBottom: 16, lineHeight: 1.7 }}>
           "{claim}"
         </div>
+        {rationale && (
+          <div style={{ marginBottom: 16 }}>
+            <div
+              style={{
+                fontFamily: "var(--mono)",
+                fontSize: 11,
+                color: "var(--text-faint)",
+                letterSpacing: "0.12em",
+                textTransform: "uppercase",
+                marginBottom: 6,
+              }}
+            >
+              Verdict rationale
+            </div>
+            <div style={{ fontFamily: "var(--body)", fontSize: 14, color: "var(--text)", lineHeight: 1.7 }}>
+              {rationale}
+            </div>
+            {considerations.length > 0 && (
+              <div style={{ marginTop: 10, display: "grid", gap: 6 }}>
+                {considerations.map((item, index) => (
+                  <div
+                    key={`consideration-${index}`}
+                    style={{ display: "flex", gap: 10, fontFamily: "var(--body)", fontSize: 13, color: "var(--text-dim)", lineHeight: 1.6 }}
+                  >
+                    <span style={{ color: "var(--gold)", flexShrink: 0 }}>▹</span>
+                    <span>{item}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <ConfidenceMeter score={data?.confidence_score || 0} />
         <div style={{ marginTop: 16, display: "flex", flexWrap: "wrap", gap: 10 }}>
           <button

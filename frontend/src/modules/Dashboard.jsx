@@ -141,14 +141,12 @@ export default function Dashboard({ token, onLogout }) {
       return undefined;
     }
 
-    // Normal distribution: middle phases get more time, edges are faster
-    // Phases: 0=Claim Received, 1=Searching, 2=Checking Facts, 3=Testing Logic, 4=Reflection, 5=Final
+    // Phases: 0=Claim Received, 1=Analyzing Evidence, 2=Belief Dynamics, 3=Final Verdict
+    // Three model calls: the combined analysis call is the longest one.
     const phaseDelays = [
-      1500,  // Phase 0 → 1: Quick claim receipt
-      3200,  // Phase 1 → 2: Searching sources
-      4800,  // Phase 2 → 3: Checking facts (heaviest)
-      4200,  // Phase 3 → 4: Testing logic (heavy)
-      3000,  // Phase 4 → 5: Model reflection
+      2500,   // Phase 0 → 1: retrieval + live search
+      12000,  // Phase 1 → 2: combined facts/sources/logic call
+      8000,   // Phase 2 → 3: belief-dynamics call
     ];
 
     const maxAutoPhaseIndex = analysisPhases.length - 1;

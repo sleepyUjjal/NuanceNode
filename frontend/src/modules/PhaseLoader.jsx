@@ -88,7 +88,7 @@ export default function PhaseLoader({ claim, phaseIndex }) {
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(6, minmax(0, 1fr))",
+              gridTemplateColumns: `repeat(${analysisPhases.length}, minmax(0, 1fr))`,
               gap: 10,
               marginBottom: 18,
             }}

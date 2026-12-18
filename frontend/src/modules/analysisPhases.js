@@ -1,56 +1,38 @@
 export const analysisPhases = [
   {
     label: "Claim Received",
-    detail: "Queuing your request and packaging the claim for the analysis pipeline.",
+    detail: "Packaging your request and gathering the context the analysis will run on.",
     activities: [
       "Normalizing the submitted claim text.",
-      "Preparing the backend request payload.",
-      "Dispatching the analysis job to the local pipeline.",
-    ],
-  },
-  {
-    label: "Searching Sources",
-    detail: "Gathering live web context and source signals to ground the investigation.",
-    activities: [
+      "Loading relevant prior-chat context.",
       "Issuing the live search query.",
-      "Collecting source snippets and coverage signals.",
-      "Filtering weak or repetitive source matches.",
     ],
   },
   {
-    label: "Checking Facts",
-    detail: "Reviewing prior context and extracting evidence, contradictions, and open questions.",
+    label: "Analyzing Evidence",
+    detail: "One model pass covering facts, sources, and logic together.",
     activities: [
-      "Looking up relevant prior-chat context.",
-      "Extracting evidence and contradictions.",
-      "Separating supported claims from open questions.",
+      "Extracting factual observations and contradictions.",
+      "Grading source quality and coverage gaps.",
+      "Testing the reasoning, assumptions, and fallacies.",
     ],
   },
   {
-    label: "Testing Logic",
-    detail: "Looking for assumptions, weaknesses, and whether the evidence really supports the claim.",
+    label: "Belief Dynamics",
+    detail: "Separate pass on why the claim persuades people despite the evidence.",
     activities: [
-      "Checking whether the conclusion follows from the evidence.",
-      "Flagging assumptions and weak inferences.",
-      "Scanning for common fallacy patterns.",
-    ],
-  },
-  {
-    label: "Model Reflection",
-    detail: "Building the anatomy of belief and assembling the context tree.",
-    activities: [
-      "Mapping why the claim feels persuasive.",
+      "Mapping why the claim feels convincing.",
       "Identifying emotional and cognitive drivers.",
-      "Assembling the context tree from node outputs.",
+      "Noting what keeps the belief alive.",
     ],
   },
   {
     label: "Final Verdict",
-    detail: "Combining everything into a confidence score, verdict, and report summary.",
+    detail: "Independent final read of the evidence digest, with a confidence score.",
     activities: [
-      "Synthesizing all node outputs into one report.",
-      "Scoring confidence based on evidence quality.",
-      "Preparing the final structured response.",
+      "Weighing the collected evidence.",
+      "Scoring confidence conservatively.",
+      "Assembling the report and context tree.",
     ],
   },
 ];

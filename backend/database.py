@@ -14,7 +14,12 @@ DB_HOST = os.getenv("DB_HOST", "localhost")
 DB_NAME = os.getenv("DB_NAME", "nuancenode_db")
 DB_PORT = os.getenv("DB_PORT", "5432")
 
-SQLALCHEMY_DATABASE_URL = f"postgresql://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+# A full DATABASE_URL (e.g. a Supabase Postgres URL) takes precedence over the
+# discrete DB_* parts, matching what the README documents.
+DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
+SQLALCHEMY_DATABASE_URL = (
+    DATABASE_URL or f"postgresql://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+)
 
 # Create the Engine
 engine = create_engine(SQLALCHEMY_DATABASE_URL)

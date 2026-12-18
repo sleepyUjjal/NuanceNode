@@ -100,6 +100,7 @@ def merge_node_outputs(
     anatomy_node: dict,
     rag_meta: dict,
     search_meta: dict,
+    model_name: str = "unknown",
 ) -> dict:
     facts_node = facts_node or {}
     sources_node = sources_node or {}
@@ -111,7 +112,7 @@ def merge_node_outputs(
     context_tree = build_context_tree(facts_node, sources_node, logic_node, anatomy_node)
 
     meta = {
-        "model": "ollama",
+        "model": model_name,
         "rag_used": bool(rag_meta.get("retrieval_count", 0)),
         "search_used": bool(search_meta.get("search_available", False)),
         "retrieval_count": rag_meta.get("retrieval_count", 0),

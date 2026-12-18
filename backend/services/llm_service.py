@@ -1,86 +1,55 @@
-import json
 import logging
-import os
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from typing import Any, Dict
-
-from dotenv import load_dotenv
-from langchain_ollama import ChatOllama
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence
 
 from .context_tree_service import merge_node_outputs
+from .llm_config import LLMConfig, load_config
+from .openrouter_client import complete
 from .prompt_service import (
+    build_analysis_prompt,
     build_anatomy_prompt,
-    build_facts_prompt,
-    build_logic_prompt,
-    build_sources_prompt,
     build_verdict_prompt,
     parse_json_response,
 )
 from .rag_service import build_claim_rag_context
 from .search_service import fetch_claim_search_context
 
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "mistral:7b")
-DEFAULT_TEMPERATURE = float(os.getenv("OLLAMA_TEMPERATURE", "0.1"))
-DEFAULT_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "4096"))
-DEFAULT_OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-DEFAULT_OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY") or os.getenv("API_KEY")
-DEFAULT_OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "120"))
+ALLOWED_VERDICTS = ("True", "False", "Misleading", "Unverified", "Likely True", "Likely False")
+DEFAULT_CONFIDENCE = 35
+
+FACTS_LIST_FIELDS = ("key_points", "supporting_evidence", "contradictions", "open_questions")
+SOURCES_LIST_FIELDS = ("trusted_sources", "weak_sources", "coverage_gaps")
+LOGIC_LIST_FIELDS = ("strengths", "weaknesses", "assumptions", "fallacies")
+ANATOMY_LIST_FIELDS = (
+    "why_people_believe_it",
+    "spread_factors",
+    "emotional_drivers",
+    "cognitive_biases",
+    "resilience_factors",
+)
+
+EMPTY_RESULT = "none"
 
 
-def _get_llm() -> ChatOllama:
-    headers = None
-    if DEFAULT_OLLAMA_API_KEY:
-        headers = {"Authorization": f"Bearer {DEFAULT_OLLAMA_API_KEY}"}
-
-    return ChatOllama(
-        base_url=DEFAULT_OLLAMA_BASE_URL,
-        model=DEFAULT_MODEL,
-        temperature=DEFAULT_TEMPERATURE,
-        num_ctx=DEFAULT_NUM_CTX,
-        timeout=DEFAULT_OLLAMA_TIMEOUT,
-        headers=headers,
-    )
-
-
-def _safe_json_node(summary: str, default_key: str, extra: Dict[str, Any] | None = None) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {
-        "summary": summary,
-        "items": [],
-    }
-    if extra:
-        payload.update(extra)
-    if default_key not in payload:
-        payload[default_key] = payload["items"]
-    return payload
-
-
-def _default_facts_node(rag_context: Dict[str, Any] | None = None) -> Dict[str, Any]:
-    rag_context = rag_context or {}
+def _default_facts_node() -> Dict[str, Any]:
     return {
         "summary": "No reliable prior-chat facts were retrieved; using fallback analysis.",
         "key_points": [],
         "supporting_evidence": [],
         "contradictions": [],
         "open_questions": [],
-        "retrieved_items": rag_context.get("retrieved_items", []),
-        "retrieval_summary": rag_context.get("retrieval_summary", ""),
     }
 
 
-def _default_sources_node(search_context: Dict[str, Any] | None = None) -> Dict[str, Any]:
-    search_context = search_context or {}
+def _default_sources_node() -> Dict[str, Any]:
     return {
         "summary": "Live source search was unavailable or inconclusive.",
         "trusted_sources": [],
         "weak_sources": [],
         "coverage_gaps": [],
         "source_quality": "Unknown",
-        "raw_results": search_context.get("raw_results", ""),
-        "search_summary": search_context.get("summarized_results", ""),
     }
 
 
@@ -106,24 +75,12 @@ def _default_anatomy_node() -> Dict[str, Any]:
     }
 
 
-def _default_verdict(claim: str) -> Dict[str, Any]:
+def _default_verdict(claim: str, model: str) -> Dict[str, Any]:
     return {
         "verdict": "Unverified",
-        "confidence_score": 35,
-        "facts": {
-            "summary": f"Unable to fully verify the claim: {claim}",
-            "key_points": [],
-            "supporting_evidence": [],
-            "contradictions": [],
-            "open_questions": [],
-        },
-        "sources": {
-            "summary": "Source review incomplete.",
-            "trusted_sources": [],
-            "weak_sources": [],
-            "coverage_gaps": [],
-            "source_quality": "Unknown",
-        },
+        "confidence_score": DEFAULT_CONFIDENCE,
+        "facts": _default_facts_node(),
+        "sources": _default_sources_node(),
         "logic_analysis": _default_logic_node(),
         "anatomy_of_belief": _default_anatomy_node(),
         "context_tree": {
@@ -131,11 +88,43 @@ def _default_verdict(claim: str) -> Dict[str, Any]:
             "why_it_may_be_false": [],
         },
         "meta": {
-            "model": DEFAULT_MODEL,
+            "model": model,
             "rag_used": False,
             "search_used": False,
         },
     }
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
+def _as_string_list(value: Any) -> List[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [text for text in (_as_text(item) for item in value) if text]
+
+
+def _coerce_node(
+    raw: Any,
+    defaults: Dict[str, Any],
+    list_fields: Sequence[str],
+    text_defaults: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Coerce one model-produced section into the exact shape the merge layer expects."""
+    source = raw if isinstance(raw, dict) else {}
+    node: Dict[str, Any] = {"summary": _as_text(source.get("summary")) or defaults["summary"]}
+    for field in list_fields:
+        node[field] = _as_string_list(source.get(field))
+    for field, default_value in (text_defaults or {}).items():
+        node[field] = _as_text(source.get(field)) or default_value
+    return node
 
 
 def _normalize_confidence(value: Any) -> int:
@@ -152,14 +141,24 @@ def _normalize_confidence(value: Any) -> int:
         return 0
 
 
-def _invoke_json_prompt(prompt_text: str, fallback: Dict[str, Any], node_name: str) -> Dict[str, Any]:
+def _normalize_verdict(value: Any) -> str:
+    text = _as_text(value).lower()
+    for allowed in ALLOWED_VERDICTS:
+        if text == allowed.lower():
+            return allowed
+    return "Unverified"
+
+
+def _invoke_json_prompt(
+    prompt_text: str,
+    fallback: Dict[str, Any],
+    node_name: str,
+    config: LLMConfig,
+) -> Dict[str, Any]:
+    """Run one OpenRouter call and parse its JSON answer, recording failures instead of raising."""
     try:
-        llm = _get_llm()
-        response = llm.invoke(prompt_text)
-        content = getattr(response, "content", "") or ""
-        parsed = parse_json_response(content, fallback)
-        parsed.setdefault("_error", "")
-        return parsed
+        content = complete(prompt_text, config)
+        return parse_json_response(content, fallback)
     except Exception as exc:
         logger.exception("LLM invocation failed for %s", node_name)
         failed = dict(fallback)
@@ -167,112 +166,159 @@ def _invoke_json_prompt(prompt_text: str, fallback: Dict[str, Any], node_name: s
         return failed
 
 
-def _build_evidence_summary(facts_node: Dict[str, Any], sources_node: Dict[str, Any]) -> str:
-    facts_summary = facts_node.get("summary", "")
-    sources_summary = sources_node.get("summary", "")
-    trusted_sources = sources_node.get("trusted_sources", [])
-    weak_sources = sources_node.get("weak_sources", [])
-    return (
-        f"Facts summary: {facts_summary}\n"
-        f"Sources summary: {sources_summary}\n"
-        f"Trusted sources: {trusted_sources}\n"
-        f"Weak sources: {weak_sources}"
-    )
+def _format_items(items: Sequence[str]) -> str:
+    return "; ".join(items) if items else EMPTY_RESULT
 
 
-def _build_node_summaries(
+def _build_evidence_digest(
     facts_node: Dict[str, Any],
     sources_node: Dict[str, Any],
     logic_node: Dict[str, Any],
+    anatomy_node: Optional[Dict[str, Any]] = None,
 ) -> str:
-    return (
-        f"Facts node: {json.dumps(facts_node, ensure_ascii=False)}\n"
-        f"Sources node: {json.dumps(sources_node, ensure_ascii=False)}\n"
-        f"Logic node: {json.dumps(logic_node, ensure_ascii=False)}"
+    """Substantive findings only - no raw search dumps or retrieval payloads."""
+    lines = [
+        "FACTS",
+        f"- summary: {facts_node.get('summary', '')}",
+        f"- key points: {_format_items(facts_node.get('key_points', []))}",
+        f"- supporting evidence: {_format_items(facts_node.get('supporting_evidence', []))}",
+        f"- contradictions: {_format_items(facts_node.get('contradictions', []))}",
+        f"- open questions: {_format_items(facts_node.get('open_questions', []))}",
+        "SOURCES",
+        f"- summary: {sources_node.get('summary', '')}",
+        f"- source quality: {sources_node.get('source_quality', 'Unknown')}",
+        f"- trusted sources: {_format_items(sources_node.get('trusted_sources', []))}",
+        f"- weak sources: {_format_items(sources_node.get('weak_sources', []))}",
+        f"- coverage gaps: {_format_items(sources_node.get('coverage_gaps', []))}",
+        "LOGIC",
+        f"- summary: {logic_node.get('summary', '')}",
+        f"- strengths: {_format_items(logic_node.get('strengths', []))}",
+        f"- weaknesses: {_format_items(logic_node.get('weaknesses', []))}",
+        f"- assumptions: {_format_items(logic_node.get('assumptions', []))}",
+        f"- fallacies: {_format_items(logic_node.get('fallacies', []))}",
+        f"- consistency check: {logic_node.get('consistency_check', '')}",
+    ]
+    if anatomy_node is not None:
+        lines.extend(
+            [
+                "BELIEF DYNAMICS",
+                f"- summary: {anatomy_node.get('summary', '')}",
+                f"- why people believe it: {_format_items(anatomy_node.get('why_people_believe_it', []))}",
+                f"- spread factors: {_format_items(anatomy_node.get('spread_factors', []))}",
+                f"- emotional drivers: {_format_items(anatomy_node.get('emotional_drivers', []))}",
+                f"- cognitive biases: {_format_items(anatomy_node.get('cognitive_biases', []))}",
+                f"- resilience factors: {_format_items(anatomy_node.get('resilience_factors', []))}",
+            ]
+        )
+    return "\n".join(lines)
+
+
+@dataclass
+class AnalysisSections:
+    """Facts, sources, and logic produced by the single combined analysis call."""
+
+    facts: Dict[str, Any]
+    sources: Dict[str, Any]
+    logic: Dict[str, Any]
+    error: str = ""
+    failed: bool = False
+
+
+def _run_analysis_node(
+    claim: str,
+    rag_context: Dict[str, Any],
+    search_context: Dict[str, Any],
+    config: LLMConfig,
+) -> AnalysisSections:
+    prompt_text = build_analysis_prompt(
+        claim,
+        rag_context.get("retrieval_summary", ""),
+        search_context.get("summarized_results", ""),
+    )
+    raw = _invoke_json_prompt(prompt_text, {}, "analysis_node", config)
+    failed = bool(raw.get("_error"))
+
+    facts = _coerce_node(raw.get("facts"), _default_facts_node(), FACTS_LIST_FIELDS)
+    sources = _coerce_node(
+        raw.get("sources"),
+        _default_sources_node(),
+        SOURCES_LIST_FIELDS,
+        {"source_quality": "Unknown"},
+    )
+    logic = _coerce_node(
+        raw.get("logic_analysis"),
+        _default_logic_node(),
+        LOGIC_LIST_FIELDS,
+        {"consistency_check": _default_logic_node()["consistency_check"]},
     )
 
+    errors: List[str] = []
+    if failed:
+        errors.append(str(raw["_error"]))
+    else:
+        missing = [
+            name for name in ("facts", "sources", "logic_analysis") if not isinstance(raw.get(name), dict)
+        ]
+        if missing:
+            errors.append(f"analysis_node missing sections: {', '.join(missing)}")
 
-def _run_facts_node(claim: str, rag_context: Dict[str, Any] | None = None) -> Dict[str, Any]:
-    rag_context = rag_context or {}
-    fallback = _default_facts_node(rag_context)
-    prompt_text = build_facts_prompt(claim, rag_context.get("retrieval_summary", ""))
-    facts_node = _invoke_json_prompt(prompt_text, fallback, "facts_node")
-    if "summary" not in facts_node:
-        facts_node["summary"] = fallback["summary"]
-    facts_node.setdefault("key_points", [])
-    facts_node.setdefault("supporting_evidence", [])
-    facts_node.setdefault("contradictions", [])
-    facts_node.setdefault("open_questions", [])
-    facts_node.setdefault("retrieved_items", rag_context.get("retrieved_items", []))
-    facts_node.setdefault("retrieval_summary", rag_context.get("retrieval_summary", ""))
-    return facts_node
+    return AnalysisSections(facts=facts, sources=sources, logic=logic, error="; ".join(errors), failed=failed)
 
 
-def _run_sources_node(claim: str) -> tuple[Dict[str, Any], Dict[str, Any]]:
-    search_context = fetch_claim_search_context(claim)
-    fallback = _default_sources_node(search_context)
-    prompt_text = build_sources_prompt(claim, search_context.get("summarized_results", ""))
-    sources_node = _invoke_json_prompt(prompt_text, fallback, "sources_node")
-    if "summary" not in sources_node:
-        sources_node["summary"] = fallback["summary"]
-    sources_node.setdefault("trusted_sources", [])
-    sources_node.setdefault("weak_sources", [])
-    sources_node.setdefault("coverage_gaps", [])
-    sources_node.setdefault("source_quality", fallback["source_quality"])
-    sources_node.setdefault("raw_results", search_context.get("raw_results", ""))
-    sources_node.setdefault("search_summary", search_context.get("summarized_results", ""))
-    return sources_node, search_context
+def _run_anatomy_node(claim: str, digest: str, config: LLMConfig) -> tuple[Dict[str, Any], str]:
+    prompt_text = build_anatomy_prompt(claim, digest)
+    raw = _invoke_json_prompt(prompt_text, _default_anatomy_node(), "anatomy_node", config)
+    node = _coerce_node(raw, _default_anatomy_node(), ANATOMY_LIST_FIELDS)
+    return node, str(raw.get("_error", ""))
 
 
-def _run_logic_node(claim: str, evidence_summary: str = "") -> Dict[str, Any]:
-    fallback = _default_logic_node()
-    prompt_text = build_logic_prompt(claim, evidence_summary)
-    logic_node = _invoke_json_prompt(prompt_text, fallback, "logic_node")
-    if "summary" not in logic_node:
-        logic_node["summary"] = fallback["summary"]
-    logic_node.setdefault("strengths", [])
-    logic_node.setdefault("weaknesses", [])
-    logic_node.setdefault("assumptions", [])
-    logic_node.setdefault("fallacies", [])
-    logic_node.setdefault("consistency_check", fallback["consistency_check"])
-    return logic_node
-
-
-def _run_anatomy_node(claim: str, node_summaries: str) -> Dict[str, Any]:
-    fallback = _default_anatomy_node()
-    prompt_text = build_anatomy_prompt(claim, node_summaries)
-    anatomy_node = _invoke_json_prompt(prompt_text, fallback, "anatomy_node")
-    if "summary" not in anatomy_node:
-        anatomy_node["summary"] = fallback["summary"]
-    anatomy_node.setdefault("why_people_believe_it", [])
-    anatomy_node.setdefault("spread_factors", [])
-    anatomy_node.setdefault("emotional_drivers", [])
-    anatomy_node.setdefault("cognitive_biases", [])
-    anatomy_node.setdefault("resilience_factors", [])
-    return anatomy_node
-
-
-def _run_verdict_node(claim: str, merged_node_summary: str) -> Dict[str, Any]:
+def _run_verdict_node(claim: str, digest: str, config: LLMConfig) -> tuple[Dict[str, Any], str]:
     fallback = {
         "verdict": "Unverified",
-        "confidence_score": 35,
+        "confidence_score": DEFAULT_CONFIDENCE,
         "summary": "Fallback verdict due to model or parsing issues.",
+        "key_considerations": [],
     }
-    prompt_text = build_verdict_prompt(claim, merged_node_summary)
-    verdict_node = _invoke_json_prompt(prompt_text, fallback, "verdict_node")
-    verdict_node["confidence_score"] = _normalize_confidence(verdict_node.get("confidence_score", 35))
-    verdict_node.setdefault("verdict", "Unverified")
-    return verdict_node
+    prompt_text = build_verdict_prompt(claim, digest)
+    raw = _invoke_json_prompt(prompt_text, fallback, "verdict_node", config)
+    verdict_node = {
+        "verdict": _normalize_verdict(raw.get("verdict")),
+        "confidence_score": _normalize_confidence(raw.get("confidence_score", DEFAULT_CONFIDENCE)),
+        "summary": _as_text(raw.get("summary")) or fallback["summary"],
+        "key_considerations": _as_string_list(raw.get("key_considerations")),
+    }
+    return verdict_node, str(raw.get("_error", ""))
+
+
+def _apply_meta(
+    report: Dict[str, Any],
+    config: LLMConfig,
+    rag_context: Dict[str, Any],
+    search_context: Dict[str, Any],
+    diagnostics: Sequence[str],
+) -> Dict[str, Any]:
+    meta = report.setdefault("meta", {})
+    meta["model"] = config.model
+    meta["rag_used"] = bool(rag_context.get("retrieval_count", 0))
+    meta["search_used"] = bool(search_context.get("search_available", False))
+    meta.setdefault("retrieval_count", rag_context.get("retrieval_count", 0))
+    meta.setdefault("retrieval_strategy", rag_context.get("retrieval_strategy", "unknown"))
+    meta.setdefault("search_provider", search_context.get("search_provider", "unknown"))
+
+    entries = [entry for entry in diagnostics if entry]
+    if search_context.get("error"):
+        entries.append(str(search_context["error"]))
+    meta["diagnostics"] = entries
+    meta["partial_failure"] = bool(entries)
+    return meta
 
 
 def analyze_claim_with_context_tree(claim: str, db=None, user_id: int | None = None) -> dict:
+    """Run the 3-call pipeline: combined analysis, belief anatomy, final verdict."""
+    config = load_config()
     if not claim or not claim.strip():
-        return _default_verdict(claim or "")
+        return _default_verdict(claim or "", config.model)
 
-    facts_node: Dict[str, Any] = _default_facts_node()
-    sources_node: Dict[str, Any] = _default_sources_node()
-    logic_node: Dict[str, Any] = _default_logic_node()
-    anatomy_node: Dict[str, Any] = _default_anatomy_node()
     rag_context: Dict[str, Any] = {
         "retrieved_items": [],
         "retrieval_summary": "",
@@ -289,85 +335,54 @@ def analyze_claim_with_context_tree(claim: str, db=None, user_id: int | None = N
 
     try:
         rag_context = build_claim_rag_context(claim, db, user_id=user_id)
+        search_context = fetch_claim_search_context(claim)
 
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            facts_future = executor.submit(_run_facts_node, claim, rag_context)
-            sources_future = executor.submit(_run_sources_node, claim)
-            logic_future = executor.submit(_run_logic_node, claim, "")
+        sections = _run_analysis_node(claim, rag_context, search_context, config)
+        diagnostics: List[str] = [sections.error] if sections.error else []
 
-            facts_node = facts_future.result()
-            sources_node, search_context = sources_future.result()
-            evidence_summary = _build_evidence_summary(facts_node, sources_node)
+        if sections.failed:
+            # The endpoint (key, quota, network) is unhealthy: do not burn two more calls.
+            fallback = _default_verdict(claim, config.model)
+            _apply_meta(fallback, config, rag_context, search_context, diagnostics)
+            return fallback
 
-            try:
-                logic_node = logic_future.result()
-                if not logic_node.get("summary") or logic_node.get("summary") == _default_logic_node()["summary"]:
-                    logic_node = _run_logic_node(claim, evidence_summary)
-            except Exception:
-                logic_node = _run_logic_node(claim, evidence_summary)
-
-        node_summaries = _build_node_summaries(facts_node, sources_node, logic_node)
-        anatomy_node = _run_anatomy_node(claim, node_summaries)
+        anchor_digest = _build_evidence_digest(sections.facts, sections.sources, sections.logic)
+        anatomy_node, anatomy_error = _run_anatomy_node(claim, anchor_digest, config)
+        if anatomy_error:
+            diagnostics.append(anatomy_error)
 
         merged = merge_node_outputs(
             claim=claim,
-            facts_node=facts_node,
-            sources_node=sources_node,
-            logic_node=logic_node,
+            facts_node=sections.facts,
+            sources_node=sections.sources,
+            logic_node=sections.logic,
             anatomy_node=anatomy_node,
             rag_meta=rag_context,
             search_meta=search_context,
+            model_name=config.model,
         )
 
-        merged_node_summary = json.dumps(
-            {
-                "facts": facts_node,
-                "sources": sources_node,
-                "logic_analysis": logic_node,
-                "anatomy_of_belief": anatomy_node,
-            },
-            ensure_ascii=False,
-        )
-        verdict_node = _run_verdict_node(claim, merged_node_summary)
+        full_digest = _build_evidence_digest(sections.facts, sections.sources, sections.logic, anatomy_node)
+        verdict_node, verdict_error = _run_verdict_node(claim, full_digest, config)
+        if verdict_error:
+            diagnostics.append(verdict_error)
 
-        merged["verdict"] = verdict_node.get("verdict", merged.get("verdict", "Unverified"))
-        merged["confidence_score"] = _normalize_confidence(
-            verdict_node.get("confidence_score", merged.get("confidence_score", 0))
-        )
+        merged["verdict"] = verdict_node["verdict"]
+        merged["confidence_score"] = verdict_node["confidence_score"]
+        merged["verdict_rationale"] = verdict_node["summary"]
+        merged["verdict_considerations"] = verdict_node["key_considerations"]
 
-        meta = merged.setdefault("meta", {})
-        meta["model"] = DEFAULT_MODEL
-        meta["rag_used"] = bool(rag_context.get("retrieval_count", 0))
-        meta["search_used"] = bool(search_context.get("search_available", False))
-        meta.setdefault("retrieval_count", rag_context.get("retrieval_count", 0))
-        meta.setdefault("retrieval_strategy", rag_context.get("retrieval_strategy", "unknown"))
-        meta.setdefault("search_provider", search_context.get("search_provider", "unknown"))
-        diagnostics = [
-            error
-            for error in [
-                facts_node.get("_error"),
-                sources_node.get("_error"),
-                logic_node.get("_error"),
-                anatomy_node.get("_error"),
-                verdict_node.get("_error"),
-                search_context.get("error"),
-            ]
-            if error
-        ]
-        meta["diagnostics"] = diagnostics
-        meta["partial_failure"] = bool(diagnostics)
-
+        _apply_meta(merged, config, rag_context, search_context, diagnostics)
         return merged
 
     except Exception as exc:
         logger.exception("Claim analysis failed")
-        fallback = _default_verdict(claim)
-        fallback["meta"]["model"] = DEFAULT_MODEL
-        fallback["meta"]["rag_used"] = bool(rag_context.get("retrieval_count", 0))
-        fallback["meta"]["search_used"] = bool(search_context.get("search_available", False))
-        fallback["meta"]["retrieval_count"] = rag_context.get("retrieval_count", 0)
-        fallback["meta"]["retrieval_strategy"] = rag_context.get("retrieval_strategy", "unknown")
-        fallback["meta"]["search_provider"] = search_context.get("search_provider", "unknown")
-        fallback["meta"]["diagnostics"] = [f"analysis_failed: {exc.__class__.__name__}: {str(exc).strip() or 'unknown error'}"]
-        fallback["meta"]["partial_failure"] = True
+        fallback = _default_verdict(claim, config.model)
+        _apply_meta(
+            fallback,
+            config,
+            rag_context,
+            search_context,
+            [f"analysis_failed: {exc.__class__.__name__}: {str(exc).strip() or 'unknown error'}"],
+        )
         return fallback

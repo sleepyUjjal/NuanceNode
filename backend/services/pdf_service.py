@@ -175,7 +175,16 @@ def _build_pdf(chat_id: str, claim: str, report_data: dict) -> NuanceReport:
         pdf.set_text_color(0, 128, 0)
 
     pdf.cell(0, 10, _latin_safe(f"Verdict: {verdict} (Confidence: {confidence}%)"), ln=True)
-    pdf.ln(5)
+    pdf.ln(3)
+
+    rationale = _safe_text(report_data.get("verdict_rationale", ""))
+    if rationale:
+        pdf.set_font("helvetica", "", 10)
+        pdf.set_text_color(0, 0, 0)
+        pdf.multi_cell(0, 6, _latin_safe(f"Verdict rationale: {rationale}"))
+        pdf.ln(3)
+
+    pdf.ln(2)
 
     facts_section = report_data.get("facts", "N/A")
     sources_section = report_data.get("sources", "N/A")

@@ -27,6 +27,7 @@ try:
     from .database import engine, get_db
     from .middleware import register_all_middleware
     from .middleware.rate_limiter import limiter
+    from . import web_spa
     from .services import docs_service, link_service, llm_service, pdf_service, share_service, stats_service, storage_service, user_service, email_service, health_service
     from .services.user_service import ALGORITHM, SECRET_KEY
 except ImportError:
@@ -34,6 +35,7 @@ except ImportError:
     from database import engine, get_db
     from middleware import register_all_middleware
     from middleware.rate_limiter import limiter
+    import web_spa
     from services import docs_service, link_service, llm_service, pdf_service, share_service, stats_service, storage_service, user_service, email_service, health_service
     from services.user_service import ALGORITHM, SECRET_KEY
 
@@ -462,3 +464,10 @@ def download_openapi_json():
 @app.get("/openapi/download.yaml", tags=["Documentation"])
 def download_openapi_yaml():
     return docs_service.build_openapi_yaml_response(app)
+
+
+# ---------------------------------------------------------
+# SINGLE-CONTAINER FRONTEND
+# ---------------------------------------------------------
+# Registered last so the SPA fallback only sees paths no API route claimed.
+web_spa.attach_spa(app)

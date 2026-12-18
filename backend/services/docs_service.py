@@ -40,8 +40,10 @@ def get_app_docs_config() -> Dict[str, Any]:
             "You can also download the OpenAPI schema in JSON or YAML format from the documentation routes."
         ),
         "version": "1.0.0",
-        "docs_url": "/docs",
-        "redoc_url": "/redoc",
+        # Kept under /api so the SPA's own /docs page can own that path.
+        "docs_url": "/api/docs",
+        "redoc_url": "/api/redoc",
+        "swagger_ui_oauth2_redirect_url": "/api/docs/oauth2-redirect",
         "openapi_url": "/openapi.json",
         "openapi_tags": OPENAPI_TAGS,
         "swagger_ui_parameters": {

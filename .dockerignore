@@ -1,0 +1,22 @@
+.git
+.gitignore
+.DS_Store
+*.pem
+README.MD
+**/.DS_Store
+**/.sixth
+**/.gitignore
+
+# secrets and local state
+backend/.env
+backend/env
+backend/generated_reports
+backend/__pycache__
+backend/**/__pycache__
+backend/**/*.pyc
+
+# built locally / installed locally
+frontend/node_modules
+frontend/dist
+frontend/src/.env
+frontend/eslint.config.js

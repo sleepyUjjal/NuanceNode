@@ -394,6 +394,58 @@ python -c "from services.llm_config import load_config; print(load_config().mode
 - If you use a different local port for frontend or backend, update the corresponding environment variables. If the browser loads the app from an origin that is not in `ALLOWED_ORIGINS` (for example `vite preview` on `http://localhost:4173`), requests fail with a CORS error — add that origin to the comma-separated list.
 - It is a good idea to keep `.env` files out of version control and use sample values only in documentation.
 
+## Docker And Vercel Deployment
+
+The repository ships a root `Dockerfile` that builds the React app and serves it from FastAPI, so one container is the entire product: API and frontend on the same origin.
+
+### Build And Run Locally
+
+```bash
+docker build -t nuancenode .
+docker run --rm -p 8080:80 --env-file backend/.env \
+  -e ALLOWED_HOSTS="localhost,127.0.0.1" \
+  nuancenode
+```
+
+Then open `http://localhost:8080`. Swagger UI lives at `/api/docs` (the frontend owns `/docs`), and the OpenAPI schema is at `/openapi.json`.
+
+Notes:
+
+- `PORT` defaults to `80` inside the image because Vercel routes to port 80 unless `PORT` is set. Locally, map it: `-p 8080:80`.
+- The frontend is built with an empty `VITE_API_URL`, so it calls its own origin. No CORS setup is needed in a single-container deployment.
+- Optional build arg: `--build-arg VITE_GOOGLE_CLIENT_ID=...` to enable Google sign-in in the built bundle.
+- Report files are written under `REPORTS_DIR` (default `/tmp/nuancenode_reports` in the image). That directory is ephemeral — configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` so PDFs persist in Supabase Storage.
+- Request logs and the rate limiter work per instance. Set `REDIS_URL` if you scale past one instance.
+
+### Deploy To Vercel
+
+Vercel builds a root `Dockerfile` as a Container Function, and `vercel.json` selects the container preset so the right entry point is used.
+
+```bash
+npm i -g vercel
+vercel deploy --prod
+```
+
+Set these environment variables in the Vercel project (Settings → Environment Variables):
+
+| Variable | Why |
+|---|---|
+| `DATABASE_URL` | Postgres connection string (Supabase or any host) |
+| `JWT_SECRET_KEY` | Signs auth tokens (required) |
+| `OPENROUTER_API_KEY` | Model provider key |
+| `OPENROUTER_MODEL` | `z-ai/glm-5.3` by default |
+| `OPENROUTER_REASONING_EFFORT` | `low` (default), `medium`, `high`, `max` |
+| `ALLOWED_HOSTS` | Must include your deployment host(s), e.g. `*.vercel.app` — the default only allows `localhost,127.0.0.1` |
+| `SMTP_EMAIL`, `SMTP_PASSWORD` | Verification / reset emails |
+| `GOOGLE_CLIENT_ID` | Google sign-in |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Persisting PDFs across instances |
+
+Things to keep in mind on Vercel:
+
+- Container Functions are stateless: in-memory caches and rate limits are per instance, and `/tmp` does not survive an instance.
+- Hobby allows 300 seconds per request; a claim analysis makes three model calls, so keep an eye on timeouts if you raise `OPENROUTER_REASONING_EFFORT`.
+- Idle instances scale to zero after five minutes; the first request after that is a cold start.
+
 ## Project Goal
 
 NuanceNode is not trying to replace expert fact-checkers, researchers, or formal verification. Its purpose is to help users reason better, inspect claims more carefully, and reduce the chance of accepting confident-sounding misinformation at face value.

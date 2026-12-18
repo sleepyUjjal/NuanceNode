@@ -1,11 +1,34 @@
 import os
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
 from fpdf import FPDF
 
-REPORTS_DIR = Path(__file__).resolve().parents[1] / "generated_reports"
-os.makedirs(REPORTS_DIR, exist_ok=True)
+
+def _resolve_reports_dir() -> Path:
+    """Pick a writable directory: REPORTS_DIR, the repo folder, else the temp dir.
+
+    Containers and serverless platforms often mount the app directory read-only,
+    so fall back instead of failing at import time.
+    """
+    candidates: list[Path] = []
+    configured = (os.getenv("REPORTS_DIR") or "").strip()
+    if configured:
+        candidates.append(Path(configured))
+    candidates.append(Path(__file__).resolve().parents[1] / "generated_reports")
+    candidates.append(Path(tempfile.gettempdir()) / "nuancenode_reports")
+
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            return candidate
+        except OSError:
+            continue
+    return candidates[-1]
+
+
+REPORTS_DIR = _resolve_reports_dir()
 
 
 class NuanceReport(FPDF):

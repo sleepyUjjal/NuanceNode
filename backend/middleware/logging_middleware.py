@@ -18,13 +18,15 @@ from starlette.responses import Response
 logger = logging.getLogger("nuancenode.access")
 
 # Paths that generate high-frequency, low-value log lines
-_SKIP_PATHS: set[str] = {"/health", "/docs", "/redoc", "/openapi.json", "/favicon.ico"}
+_SKIP_PATHS: set[str] = {"/health", "/api/docs", "/api/redoc", "/openapi.json", "/favicon.ico"}
+_SKIP_PREFIXES: tuple[str, ...] = ("/assets/",)
 
 
 class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        if request.url.path in _SKIP_PATHS:
+        path = request.url.path
+        if path in _SKIP_PATHS or path.startswith(_SKIP_PREFIXES):
             return await call_next(request)
 
         start = time.perf_counter()

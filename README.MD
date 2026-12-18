@@ -29,7 +29,7 @@ NuanceNode uses a React frontend and a FastAPI backend with authenticated user h
 
 ### Analysis Pipeline
 
-The backend uses a local LLM through Ollama and organizes the reasoning into multiple nodes:
+The backend runs a three-call OpenRouter pipeline (GLM 5.3) and organizes the reasoning into multiple nodes:
 
 - `Facts Node`
   Focuses on factual observations, supporting evidence, contradictions, and open questions.
@@ -120,7 +120,7 @@ That specialization is the difference:
 - Frontend: React + Vite
 - Backend: FastAPI
 - Database: SQLAlchemy + Supabase
-- Model runtime: Ollama
+- Model runtime: OpenRouter (`z-ai/glm-5.3`)
 - Reporting: PDF generation
 
 ### Frontend: React + Vite
@@ -147,13 +147,13 @@ NuanceNode uses SQLAlchemy as the ORM and can work with either MySQL or Supabase
 - Supabase Postgres stores users, analyzed claims, timestamps, and saved analysis reports.
 - This matters because NuanceNode is not just a transient chatbot session. It keeps a user-linked history of investigations and supports revisiting previous reports.
 
-### Local LLM Runtime: Ollama
+### Hosted LLM Runtime: OpenRouter
 
-The model layer runs through Ollama, which allows the project to use local models instead of relying entirely on a hosted API.
+The model layer calls OpenRouter's OpenAI-compatible chat completions endpoint with `z-ai/glm-5.3`, a reasoning model with a 1M-token context window.
 
-- The backend sends structured prompts to the local model for facts, sources, logic, anatomy of belief, and final verdict generation.
-- Running locally gives more control over experimentation, privacy, and cost.
-- It also makes the system feel more like a specialized analysis engine rather than a wrapper around a generic cloud chatbot.
+- Each analysis makes three model calls: one combined analysis call (facts, sources, and logic), one belief-anatomy call, and one final verdict call.
+- The verdict call is kept separate on purpose, so the final judgment is an independent second read of the collected evidence.
+- Identical prompts are served from a short-lived in-process cache, so repeating the same claim does not re-bill the provider.
 
 ### Retrieval and Source Context
 
@@ -177,7 +177,7 @@ This stack is well-suited to the product because each layer has a distinct respo
 - React handles the user experience and modular interface.
 - FastAPI handles orchestration and API boundaries.
 - SQLAlchemy and MySQL / Supabase Postgres handle persistence and user-linked history.
-- Ollama handles local reasoning and claim analysis.
+- OpenRouter (GLM 5.3) handles claim analysis and verdict scoring.
 - The PDF layer turns the result into a usable report.
 
 Together, the stack supports a product that is more structured, inspectable, and repeatable than a normal chatbot workflow.
@@ -198,7 +198,7 @@ Before running the project, make sure you have:
 - A database connection, either:
   - MySQL running locally, or
   - a Supabase Postgres connection string
-- Ollama installed and running locally
+- An OpenRouter API key (`https://openrouter.ai/keys`)
 
 ### 1. Clone The Project
 
@@ -263,19 +263,24 @@ SMTP_EMAIL="your.email@gmail.com"
 SMTP_PASSWORD="your-16-digit-app-password"
 GOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"
 
-OLLAMA_MODEL="mistral:7b"
-OLLAMA_TEMPERATURE=0.1
-OLLAMA_NUM_CTX=4096
+# LLM (OpenRouter)
+OPENROUTER_API_KEY="sk-or-v1-your-key"
+OPENROUTER_MODEL="z-ai/glm-5.3"
+OPENROUTER_TEMPERATURE=0.1
+OPENROUTER_MAX_TOKENS=8000
+OPENROUTER_REASONING_EFFORT="low"
 
 API_BASE_URL="http://127.0.0.1:8000"
 FRONTEND_BASE_URL="http://localhost:5173"
+ALLOWED_ORIGINS="http://localhost:5173"
 ```
 
 Notes:
 
 - `JWT_SECRET_KEY` is required.
 - `DB_NAME` should already exist in MySQL before you start the app.
-- `OLLAMA_MODEL` should match a model you have already pulled locally.
+- `OPENROUTER_API_KEY` is required for claim analysis.
+- `OPENROUTER_MODEL` must be a model slug available on OpenRouter; `z-ai/glm-5.3` is the default.
 
 ### 4. Prepare The MySQL Database
 
@@ -287,21 +292,21 @@ CREATE DATABASE nuancenode_db;
 
 The backend currently creates the tables on startup.
 
-### 5. Start Ollama
+### 5. Configure The Model Provider
 
-Run Ollama locally and pull the model you want to use:
+Create an API key at `https://openrouter.ai/keys` and set it in `backend/.env`:
 
-```bash
-ollama serve
+```env
+OPENROUTER_API_KEY="sk-or-v1-your-key"
+OPENROUTER_MODEL="z-ai/glm-5.3"
 ```
 
-In another terminal:
+Optional tuning:
 
-```bash
-ollama pull YOUR_PREFERRED_MODEL
-```
-
-If you choose a different model, update `OLLAMA_MODEL` in `backend/.env`.
+- `OPENROUTER_REASONING_EFFORT` — `minimal`, `low` (default), `medium`, `high`, or `max`. GLM 5.3 always reasons and cannot disable it, so this only controls how many tokens it spends doing so. Setting `off` omits the parameter and lets the provider default apply.
+- `OPENROUTER_MAX_TOKENS` — output cap per call (default `8000`).
+- `OPENROUTER_TIMEOUT` — request timeout in seconds (default `120`).
+- `OPENROUTER_CACHE_TTL_SECONDS` — how long identical prompts are served from the in-process response cache (default `3600`; `0` disables it).
 
 ### 6. Run The Backend
 
@@ -353,7 +358,7 @@ http://localhost:5173
 To run the project locally, you generally need three things active at the same time:
 
 1. MySQL
-2. Ollama
+2. An OpenRouter API key in `backend/.env`
 3. Backend and frontend dev servers
 
 ### 10. Useful Commands
@@ -375,19 +380,18 @@ npm run build
 npm run lint
 ```
 
-Ollama:
+Model configuration check (run from `backend/`):
 
 ```bash
-ollama serve
-ollama list
-ollama pull YOUR_PREFERRED_MODEL
+python -c "from services.llm_config import load_config; print(load_config().model)"
 ```
 
 ### 11. Setup Notes
 
-- If the backend fails on startup, first check MySQL connection settings and whether Ollama is running.
+- If the backend fails on startup, first check MySQL connection settings.
+- If an analysis comes back as `Unverified` with an OpenRouter diagnostic in the report, check `OPENROUTER_API_KEY`, provider quota, and that `OPENROUTER_MODEL` is a valid OpenRouter slug.
 - If login or analysis requests fail from the frontend, check that `VITE_API_URL` points to the backend correctly.
-- If you use a different local port for frontend or backend, update the corresponding environment variables.
+- If you use a different local port for frontend or backend, update the corresponding environment variables. If the browser loads the app from an origin that is not in `ALLOWED_ORIGINS` (for example `vite preview` on `http://localhost:4173`), requests fail with a CORS error — add that origin to the comma-separated list.
 - It is a good idea to keep `.env` files out of version control and use sample values only in documentation.
 
 ## Project Goal

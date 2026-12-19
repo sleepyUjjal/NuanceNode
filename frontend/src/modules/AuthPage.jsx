@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { GoogleLogin, useGoogleLogin } from '@react-oauth/google';
+import { GoogleLogin } from '@react-oauth/google';
 
 import { apiFetch } from "./api.js";
 import { btnPrimaryStyle, inputStyle } from "./sharedStyles.js";
@@ -58,21 +58,17 @@ export default function AuthPage({ initialMode = "login", onLogin, onBack }) {
     }
   }
 
-  const googleLoginAction = useGoogleLogin({
-    // The backend uses the returned access token with Google's userinfo API.
-    // Request those identity scopes explicitly; useGoogleLogin otherwise
-    // defaults to an empty scope string.
-    scope: "openid email profile https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile",
-    onSuccess: (codeResponse) => handleGoogleSuccess(codeResponse.access_token),
-    onError: () => setError("Google Sign-In failed.")
-  });
-
-  async function handleGoogleSuccess(accessToken) {
+  async function handleGoogleSuccess(idToken) {
+    if (!idToken) {
+      setError("Google did not return an identity token. Please try again.");
+      return;
+    }
     setError("");
     setLoading(true);
     try {
-      // Sending access_token to backend.
-      const data = await apiFetch("/auth/google", { method: "POST", body: JSON.stringify({ token: accessToken }) });
+      // GoogleLogin returns an ID token. The backend verifies its signature and
+      // audience before creating a NuanceNode session.
+      const data = await apiFetch("/auth/google", { method: "POST", body: JSON.stringify({ token: idToken }) });
       localStorage.setItem("nn_token", data.access_token);
       onLogin(data.access_token);
     } catch (err) {
@@ -312,46 +308,15 @@ export default function AuthPage({ initialMode = "login", onLogin, onBack }) {
                 <div style={{ flex: 1, height: 1, background: "var(--border)" }}></div>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "center" }}>
-                <button
-                  type="button"
-                  onClick={() => googleLoginAction()}
-                  style={{
-                    width: "100%",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 12,
-                    padding: "12px 24px",
-                    background: "rgba(255, 255, 255, 0.03)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 8,
-                    cursor: "pointer",
-                    fontFamily: "var(--mono)",
-                    fontSize: 12,
-                    fontWeight: 600,
-                    letterSpacing: "0.05em",
-                    color: "var(--text)",
-                    transition: "all 0.2s ease",
-                    boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
-                  }}
-                  onMouseEnter={e => {
-                    e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)";
-                    e.currentTarget.style.borderColor = "var(--text-faint)";
-                  }}
-                  onMouseLeave={e => {
-                    e.currentTarget.style.background = "rgba(255, 255, 255, 0.03)";
-                    e.currentTarget.style.borderColor = "var(--border)";
-                  }}
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M22.56 12.25C22.56 11.47 22.49 10.71 22.36 9.98H12V14.28H17.92C17.67 15.67 16.89 16.84 15.72 17.61V20.35H19.28C21.36 18.44 22.56 15.61 22.56 12.25Z" fill="#4285F4" />
-                    <path d="M12 23C14.97 23 17.46 22.02 19.28 20.35L15.72 17.61C14.74 18.27 13.48 18.66 12 18.66C9.14 18.66 6.71 16.73 5.84 14.14H2.18V16.98C4.03 20.65 7.73 23 12 23Z" fill="#34A853" />
-                    <path d="M5.84 14.14C5.62 13.48 5.49 12.76 5.49 12C5.49 11.24 5.62 10.52 5.84 9.86V7.02H2.18C1.42 8.52 1 10.21 1 12C1 13.79 1.42 15.48 2.18 16.98L5.84 14.14Z" fill="#FBBC05" />
-                    <path d="M12 5.34C13.62 5.34 15.06 5.9 16.21 7.01L19.35 3.87C17.45 2.1 14.96 1 12 1C7.73 1 4.03 3.35 2.18 7.02L5.84 9.86C6.71 7.27 9.14 5.34 12 5.34Z" fill="#EA4335" />
-                  </svg>
-                  Continue with Google
-                </button>
+              <div style={{ display: "flex", justifyContent: "center", width: "100%" }}>
+                <GoogleLogin
+                  onSuccess={(credentialResponse) => handleGoogleSuccess(credentialResponse.credential)}
+                  onError={() => setError("Google Sign-In failed. Please try again.")}
+                  width="372"
+                  theme="filled_black"
+                  shape="rectangular"
+                  text="continue_with"
+                />
               </div>
             </>
           )}

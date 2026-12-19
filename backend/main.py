@@ -3,7 +3,6 @@ import logging
 import os
 import random
 import re
-import requests
 import redis
 from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
@@ -259,31 +258,27 @@ def reset_password(request: Request, data: schemas.ResetPasswordRequest, db: Ses
 @app.post("/auth/google", response_model=schemas.Token, tags=["Authentication"])
 @limiter.limit("10/minute")
 def google_auth(request: Request, data: schemas.GoogleLogin, db: Session = Depends(get_db)):
-    # With useGoogleLogin, we receive an access_token, not an id_token.
-    # We verify it by asking Google for the user's profile.
-    userinfo_url = "https://www.googleapis.com/oauth2/v3/userinfo"
-
+    """Verify a Google ID token and exchange it for a NuanceNode session."""
+    google_client_id = (os.getenv("GOOGLE_CLIENT_ID") or "").strip()
+    if not google_client_id:
+        logger.error("GOOGLE_CLIENT_ID is not configured")
+        raise HTTPException(status_code=503, detail="Google sign-in is not configured")
     try:
-        response = requests.get(
-            userinfo_url,
-            headers={"Authorization": f"Bearer {data.token}"},
-            timeout=10,
+        idinfo = id_token.verify_oauth2_token(
+            data.token,
+            google_requests.Request(),
+            google_client_id,
         )
-    except requests.RequestException:
-        logger.exception("Google userinfo request failed")
-        raise HTTPException(status_code=503, detail="Google sign-in is temporarily unavailable")
-    if response.status_code != 200:
-        # Do not log the bearer token or response body; the status is enough to
-        # distinguish an invalid/expired token from an upstream outage.
-        logger.warning("Google userinfo rejected a sign-in token (status=%s)", response.status_code)
-        raise HTTPException(status_code=401, detail="Invalid Google token")
-        
-    idinfo = response.json()
+    except ValueError:
+        logger.warning("Google rejected an ID token")
+        raise HTTPException(status_code=401, detail="Invalid Google identity token")
+
     email = idinfo.get('email')
     name = idinfo.get('name', '')
     google_id = idinfo.get('sub')
-    
-    if not email or not google_id:
+    email_verified = idinfo.get('email_verified')
+
+    if not email or not google_id or email_verified is not True:
         raise HTTPException(status_code=400, detail="Incomplete profile data from Google")
 
     # Look up user

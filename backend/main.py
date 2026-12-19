@@ -11,7 +11,7 @@ import dotenv
 
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
-from google.auth.exceptions import GoogleAuthError
+from google.auth.exceptions import GoogleAuthError, TransportError
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -260,7 +260,7 @@ def reset_password(request: Request, data: schemas.ResetPasswordRequest, db: Ses
 @limiter.limit("10/minute")
 def google_auth(request: Request, data: schemas.GoogleLogin, db: Session = Depends(get_db)):
     """Verify a Google ID token and exchange it for a NuanceNode session."""
-    google_client_id = (os.getenv("GOOGLE_CLIENT_ID") or "").strip()
+    google_client_id = (os.getenv("GOOGLE_CLIENT_ID") or "").strip().strip('"').strip("'")
     if not google_client_id:
         logger.error("GOOGLE_CLIENT_ID is not configured")
         raise HTTPException(status_code=503, detail="Google sign-in is not configured")
@@ -269,9 +269,13 @@ def google_auth(request: Request, data: schemas.GoogleLogin, db: Session = Depen
             data.token,
             google_requests.Request(),
             google_client_id,
+            clock_skew_in_seconds=60,
         )
-    except (ValueError, GoogleAuthError):
-        logger.warning("Google rejected an ID token")
+    except TransportError as exc:
+        logger.exception("Failed to fetch Google OAuth2 certificates: %s", exc)
+        raise HTTPException(status_code=503, detail="Google sign-in is temporarily unavailable")
+    except (ValueError, GoogleAuthError) as exc:
+        logger.warning("Google rejected an ID token: %s", exc)
         raise HTTPException(status_code=401, detail="Invalid Google identity token")
 
     email = idinfo.get('email')

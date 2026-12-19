@@ -1,5 +1,5 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Sequence
 
 from .context_tree_service import merge_node_outputs
@@ -313,12 +313,51 @@ def _apply_meta(
     return meta
 
 
-def analyze_claim_with_context_tree(claim: str, db=None, user_id: int | None = None) -> dict:
-    """Run the 3-call pipeline: combined analysis, belief anatomy, final verdict."""
-    config = load_config()
-    if not claim or not claim.strip():
-        return _default_verdict(claim or "", config.model)
+STAGE_ANALYSIS = "analysis"
+STAGE_ANATOMY = "anatomy"
+STAGE_VERDICT = "verdict"
+STAGE_DONE = "done"
 
+
+def new_state(claim: str) -> Dict[str, Any]:
+    """Create a JSON-serializable pipeline state: one model call per stage."""
+    config = load_config()
+    state: Dict[str, Any] = {
+        "claim": claim,
+        "stage": STAGE_ANALYSIS if claim and claim.strip() else STAGE_DONE,
+        "model": config.model,
+        "failed": False,
+        "facts": {},
+        "sources": {},
+        "logic": {},
+        "anatomy": {},
+        "verdict": {},
+        "rag": {"retrieval_count": 0, "retrieval_strategy": "none"},
+        "search": {"search_available": False, "search_provider": "unknown", "error": ""},
+        "diagnostics": [],
+        "report": None,
+    }
+    if state["stage"] == STAGE_DONE:
+        state["report"] = _default_verdict(claim or "", config.model)
+    return state
+
+
+def _config_for_state(state: Dict[str, Any]) -> LLMConfig:
+    """Keep the model pinned at the value the job started with."""
+    config = load_config()
+    model = state.get("model")
+    if model and model != config.model:
+        config = replace(config, model=model)
+    return config
+
+
+def _run_analysis_stage(
+    state: Dict[str, Any],
+    config: LLMConfig,
+    db=None,
+    user_id: int | None = None,
+) -> Dict[str, Any]:
+    claim = state["claim"]
     rag_context: Dict[str, Any] = {
         "retrieved_items": [],
         "retrieval_summary": "",
@@ -336,53 +375,114 @@ def analyze_claim_with_context_tree(claim: str, db=None, user_id: int | None = N
     try:
         rag_context = build_claim_rag_context(claim, db, user_id=user_id)
         search_context = fetch_claim_search_context(claim)
-
-        sections = _run_analysis_node(claim, rag_context, search_context, config)
-        diagnostics: List[str] = [sections.error] if sections.error else []
-
-        if sections.failed:
-            # The endpoint (key, quota, network) is unhealthy: do not burn two more calls.
-            fallback = _default_verdict(claim, config.model)
-            _apply_meta(fallback, config, rag_context, search_context, diagnostics)
-            return fallback
-
-        anchor_digest = _build_evidence_digest(sections.facts, sections.sources, sections.logic)
-        anatomy_node, anatomy_error = _run_anatomy_node(claim, anchor_digest, config)
-        if anatomy_error:
-            diagnostics.append(anatomy_error)
-
-        merged = merge_node_outputs(
-            claim=claim,
-            facts_node=sections.facts,
-            sources_node=sections.sources,
-            logic_node=sections.logic,
-            anatomy_node=anatomy_node,
-            rag_meta=rag_context,
-            search_meta=search_context,
-            model_name=config.model,
-        )
-
-        full_digest = _build_evidence_digest(sections.facts, sections.sources, sections.logic, anatomy_node)
-        verdict_node, verdict_error = _run_verdict_node(claim, full_digest, config)
-        if verdict_error:
-            diagnostics.append(verdict_error)
-
-        merged["verdict"] = verdict_node["verdict"]
-        merged["confidence_score"] = verdict_node["confidence_score"]
-        merged["verdict_rationale"] = verdict_node["summary"]
-        merged["verdict_considerations"] = verdict_node["key_considerations"]
-
-        _apply_meta(merged, config, rag_context, search_context, diagnostics)
-        return merged
-
     except Exception as exc:
-        logger.exception("Claim analysis failed")
-        fallback = _default_verdict(claim, config.model)
-        _apply_meta(
-            fallback,
-            config,
-            rag_context,
-            search_context,
-            [f"analysis_failed: {exc.__class__.__name__}: {str(exc).strip() or 'unknown error'}"],
+        logger.exception("Context gathering failed")
+        state["diagnostics"].append(
+            f"context_failed: {exc.__class__.__name__}: {str(exc).strip() or 'unknown error'}"
         )
-        return fallback
+
+    state["rag"] = {
+        "retrieval_count": rag_context.get("retrieval_count", 0),
+        "retrieval_strategy": rag_context.get("retrieval_strategy", "none"),
+    }
+    state["search"] = {
+        "search_available": search_context.get("search_available", False),
+        "search_provider": search_context.get("search_provider", "unknown"),
+        "error": search_context.get("error", ""),
+    }
+
+    sections = _run_analysis_node(claim, rag_context, search_context, config)
+    if sections.error:
+        state["diagnostics"].append(sections.error)
+
+    if sections.failed:
+        # The endpoint (key, quota, network) is unhealthy: do not burn two more calls.
+        state["failed"] = True
+        state["stage"] = STAGE_DONE
+        fallback = _default_verdict(claim, config.model)
+        _apply_meta(fallback, config, state["rag"], state["search"], state["diagnostics"])
+        state["report"] = fallback
+        return state
+
+    state["facts"] = sections.facts
+    state["sources"] = sections.sources
+    state["logic"] = sections.logic
+    state["stage"] = STAGE_ANATOMY
+    return state
+
+
+def _build_report(state: Dict[str, Any], config: LLMConfig) -> Dict[str, Any]:
+    merged = merge_node_outputs(
+        claim=state["claim"],
+        facts_node=state["facts"],
+        sources_node=state["sources"],
+        logic_node=state["logic"],
+        anatomy_node=state["anatomy"],
+        rag_meta=state["rag"],
+        search_meta=state["search"],
+        model_name=config.model,
+    )
+    verdict_node = state.get("verdict") or {}
+    merged["verdict"] = verdict_node.get("verdict", merged.get("verdict", "Unverified"))
+    merged["confidence_score"] = verdict_node.get("confidence_score", merged.get("confidence_score", 0))
+    merged["verdict_rationale"] = verdict_node.get("summary", "")
+    merged["verdict_considerations"] = verdict_node.get("key_considerations", [])
+    _apply_meta(merged, config, state["rag"], state["search"], state["diagnostics"])
+    return merged
+
+
+def run_stage(state: Dict[str, Any], db=None, user_id: int | None = None) -> Dict[str, Any]:
+    """Run the next pipeline stage (at most one model call) and return the state."""
+    stage = state.get("stage", STAGE_DONE)
+    if stage == STAGE_DONE:
+        return state
+
+    config = _config_for_state(state)
+    claim = state.get("claim", "")
+
+    try:
+        if stage == STAGE_ANALYSIS:
+            return _run_analysis_stage(state, config, db=db, user_id=user_id)
+
+        if stage == STAGE_ANATOMY:
+            digest = _build_evidence_digest(state["facts"], state["sources"], state["logic"])
+            anatomy_node, anatomy_error = _run_anatomy_node(claim, digest, config)
+            if anatomy_error:
+                state["diagnostics"].append(anatomy_error)
+            state["anatomy"] = anatomy_node
+            state["stage"] = STAGE_VERDICT
+            return state
+
+        if stage == STAGE_VERDICT:
+            digest = _build_evidence_digest(state["facts"], state["sources"], state["logic"], state["anatomy"])
+            verdict_node, verdict_error = _run_verdict_node(claim, digest, config)
+            if verdict_error:
+                state["diagnostics"].append(verdict_error)
+            state["verdict"] = verdict_node
+            state["report"] = _build_report(state, config)
+            state["stage"] = STAGE_DONE
+            return state
+    except Exception as exc:
+        logger.exception("Pipeline stage %s failed", stage)
+        state["failed"] = True
+        state["stage"] = STAGE_DONE
+        state["diagnostics"].append(
+            f"stage_failed: {stage}: {exc.__class__.__name__}: {str(exc).strip() or 'unknown error'}"
+        )
+        fallback = _default_verdict(claim, config.model)
+        _apply_meta(fallback, config, state["rag"], state["search"], state["diagnostics"])
+        state["report"] = fallback
+        return state
+
+    state["stage"] = STAGE_DONE
+    state["diagnostics"].append(f"unknown stage: {stage}")
+    state["report"] = state.get("report") or _default_verdict(claim, config.model)
+    return state
+
+
+def analyze_claim_with_context_tree(claim: str, db=None, user_id: int | None = None) -> dict:
+    """Run the whole pipeline in one call (single-request path for local/Docker use)."""
+    state = new_state(claim)
+    while state.get("stage") != STAGE_DONE:
+        state = run_stage(state, db=db, user_id=user_id)
+    return state["report"] or _default_verdict(claim, load_config().model)

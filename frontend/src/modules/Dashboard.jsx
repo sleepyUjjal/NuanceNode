@@ -100,14 +100,26 @@ export default function Dashboard({ token, onLogout }) {
     loadingStartedAt.current = Date.now();
 
     try {
-      const data = await apiFetch(
-        "/analyze-claim",
+      let job = await apiFetch(
+        "/analysis-jobs",
         {
           method: "POST",
           body: JSON.stringify({ claim: claim.trim() }),
         },
         token,
       );
+
+      // Each request advances only one model stage. This keeps deployments with
+      // strict request limits responsive, and makes a failed poll safe to retry.
+      while (!job.done) {
+        job = await apiFetch(`/analysis-jobs/${job.id}/advance`, { method: "POST" }, token);
+      }
+      const data = {
+        id: job.chat_id,
+        claim: job.claim,
+        report: job.report,
+        pdf_download_link: job.pdf_download_link,
+      };
       
       const minimumLoaderTimeMs = 2500; // Smoother initial minimum loading wait
       const elapsedMs = Date.now() - loadingStartedAt.current;

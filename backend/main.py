@@ -262,9 +262,20 @@ def google_auth(request: Request, data: schemas.GoogleLogin, db: Session = Depen
     # With useGoogleLogin, we receive an access_token, not an id_token.
     # We verify it by asking Google for the user's profile.
     userinfo_url = "https://www.googleapis.com/oauth2/v3/userinfo"
-    
-    response = requests.get(userinfo_url, headers={"Authorization": f"Bearer {data.token}"})
+
+    try:
+        response = requests.get(
+            userinfo_url,
+            headers={"Authorization": f"Bearer {data.token}"},
+            timeout=10,
+        )
+    except requests.RequestException:
+        logger.exception("Google userinfo request failed")
+        raise HTTPException(status_code=503, detail="Google sign-in is temporarily unavailable")
     if response.status_code != 200:
+        # Do not log the bearer token or response body; the status is enough to
+        # distinguish an invalid/expired token from an upstream outage.
+        logger.warning("Google userinfo rejected a sign-in token (status=%s)", response.status_code)
         raise HTTPException(status_code=401, detail="Invalid Google token")
         
     idinfo = response.json()
@@ -299,6 +310,100 @@ def google_auth(request: Request, data: schemas.GoogleLogin, db: Session = Depen
 # ---------------------------------------------------------
 # CORE AI ROUTES
 # ---------------------------------------------------------
+
+def _analysis_job_response(job: models.AnalysisJob, state: dict) -> dict:
+    """Return a stable, small payload for a resumable analysis job."""
+    done = state.get("stage") == llm_service.STAGE_DONE
+    response = {
+        "id": job.id,
+        "claim": job.claim,
+        "stage": state.get("stage", job.stage),
+        "done": done,
+    }
+    if done:
+        response["report"] = state.get("report")
+        response["chat_id"] = state.get("chat_id")
+        if state.get("chat_id"):
+            response["pdf_download_link"] = link_service.get_pdf_download_link(state["chat_id"])
+    return response
+
+
+@app.post("/analysis-jobs", tags=["Analysis"], status_code=status.HTTP_201_CREATED)
+@limiter.limit("10/minute")
+def create_analysis_job(
+    request: Request,
+    claim_request: schemas.ClaimRequest,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Create a resumable analysis job without invoking the model yet."""
+    state = llm_service.new_state(claim_request.claim)
+    job = models.AnalysisJob(
+        claim=claim_request.claim,
+        stage=state["stage"],
+        state=json.dumps(state),
+        user_id=current_user.id,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return _analysis_job_response(job, state)
+
+
+@app.post("/analysis-jobs/{job_id}/advance", tags=["Analysis"])
+@limiter.limit("30/minute")
+def advance_analysis_job(
+    request: Request,
+    job_id: str,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Run one analysis stage and persist its result.
+
+    Keeping each request to one model call avoids serverless request timeouts and
+    lets a client resume safely after a refresh or transient network failure.
+    """
+    job = (
+        db.query(models.AnalysisJob)
+        .filter(models.AnalysisJob.id == job_id, models.AnalysisJob.user_id == current_user.id)
+        .with_for_update()
+        .first()
+    )
+    if not job:
+        raise HTTPException(status_code=404, detail="Analysis job not found")
+
+    try:
+        state = json.loads(job.state or "{}")
+    except json.JSONDecodeError:
+        logger.error("Analysis job %s has invalid state", job.id)
+        raise HTTPException(status_code=500, detail="Analysis job state is invalid")
+
+    if state.get("stage") != llm_service.STAGE_DONE:
+        state = llm_service.run_stage(state, db=db, user_id=current_user.id)
+
+    # A completed job is idempotent: create exactly one history entry even when
+    # the browser retries the final request.
+    if state.get("stage") == llm_service.STAGE_DONE and not state.get("chat_id"):
+        # ``run_stage`` always supplies a report when it marks a job done. Keep
+        # a defensive fallback here without starting a new multi-call analysis.
+        report = state.get("report") or llm_service._default_verdict(
+            job.claim, state.get("model") or llm_service.load_config().model
+        )
+        state["report"] = report
+        new_chat = models.Chat(
+            claim=job.claim,
+            analysis_report=json.dumps(report),
+            user_id=current_user.id,
+        )
+        db.add(new_chat)
+        db.flush()
+        state["chat_id"] = new_chat.id
+
+    job.stage = state.get("stage", llm_service.STAGE_DONE)
+    job.state = json.dumps(state)
+    db.commit()
+    db.refresh(job)
+    return _analysis_job_response(job, state)
 
 @app.post("/analyze-claim", tags=["Analysis"])
 @limiter.limit("10/minute")

@@ -59,8 +59,12 @@ export default function AuthPage({ initialMode = "login", onLogin, onBack }) {
   }
 
   const googleLoginAction = useGoogleLogin({
+    // The backend uses the returned access token with Google's userinfo API.
+    // Request those identity scopes explicitly; useGoogleLogin otherwise
+    // defaults to an empty scope string.
+    scope: "openid email profile https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile",
     onSuccess: (codeResponse) => handleGoogleSuccess(codeResponse.access_token),
-    onError: (error) => setError("Google Sign-In failed.")
+    onError: () => setError("Google Sign-In failed.")
   });
 
   async function handleGoogleSuccess(accessToken) {

@@ -17,7 +17,7 @@ export async function apiFetch(path, opts = {}, token = null) {
 
   const res = await fetch(`${API}${path}`, { ...opts, headers });
   if (!res.ok) {
-    if (res.status === 401) {
+    if (res.status === 401 && token) {
       window.dispatchEvent(new Event("unauthorized"));
     }
     const err = await res.json().catch(() => ({}));

@@ -11,6 +11,7 @@ import dotenv
 
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
+from google.auth.exceptions import GoogleAuthError
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -269,7 +270,7 @@ def google_auth(request: Request, data: schemas.GoogleLogin, db: Session = Depen
             google_requests.Request(),
             google_client_id,
         )
-    except ValueError:
+    except (ValueError, GoogleAuthError):
         logger.warning("Google rejected an ID token")
         raise HTTPException(status_code=401, detail="Invalid Google identity token")
 
